@@ -120,3 +120,16 @@
   .hero .lead { font-size: 15px; }
   .news-panel { margin: 0 12px 14px; padding: 18px; }
 }
+
+/* v23: longer category labels fit without clipping */
+.quick-links a{grid-template-columns: minmax(18px,32px) minmax(0,1fr) 12px;gap:4px;padding:10px 8px}
+.quick-links strong{min-width:0;overflow-wrap:anywhere;line-height:1.35;font-size:clamp(12px,1.2vw,16px)}
+@media(max-width:520px){.quick-links strong{font-size:14px}.quick-links .icon{font-size:22px}}
+
+/* Footer: preserve the original OBA logo colors on its white background. */
+.site-footer .footer-brand img {
+  filter: none !important;
+  -webkit-filter: none !important;
+  opacity: 1;
+  background-color: #fff;
+}
