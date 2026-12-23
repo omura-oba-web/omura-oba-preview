@@ -1,0 +1,155 @@
+
+name: U12大会情報更新試験
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    if: github.repository == 'omura-oba-web/omura-oba-preview' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 現在のホームページを取得
+        uses: actions/checkout@v6
+
+      - name: U12大会情報とPDFの更新案を作成
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          import json
+
+          title = "【操作練習】U12大会（架空）"
+          event_date = "2027年1月10日（日）"
+          venue = "操作練習用会場（架空）"
+          today = datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d")
+
+          page = Path("competition/mini.html")
+          news = Path("assets/js/news-v22.js")
+
+          bracket = Path("assets/docs/u12-practice-bracket.pdf")
+          result = Path("assets/docs/u12-practice-result.pdf")
+
+          if bracket.exists() or result.exists():
+              raise ValueError("練習用PDFが既に存在します")
+
+          source = page.read_text(encoding="utf-8")
+          marker = '<section class="category-section" id="tournaments"><h2>大会一覧</h2><div class="document-grid" style="grid-template-columns:1fr">'
+
+          if source.count(marker) != 1:
+              raise ValueError("U12ページの構造を確認してください")
+
+          if title in source:
+              raise ValueError("練習用大会が既に登録されています")
+
+          news_source = news.read_text(encoding="utf-8")
+          news_marker = "const entries = ["
+
+          if news_source.count(news_marker) != 1:
+              raise ValueError("最新情報の構造を確認してください")
+
+          def sample_pdf(label):
+              stream = (
+                  "BT /F1 22 Tf 60 760 Td "
+                  "(OBA - PRACTICE ONLY) Tj "
+                  "0 -36 Td /F1 15 Tf "
+                  "(" + label + ") Tj "
+                  "0 -28 Td "
+                  "(FICTITIOUS DATA - NOT OFFICIAL) Tj ET\n"
+              ).encode("ascii")
+
+              objects = [
+                  b"<< /Type /Catalog /Pages 2 0 R >>",
+                  b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                  b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+                  b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                  b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"endstream"
+              ]
+
+              data = bytearray(b"%PDF-1.4\n")
+              offsets = [0]
+
+              for n, obj in enumerate(objects, 1):
+                  offsets.append(len(data))
+                  data.extend(f"{n} 0 obj\n".encode() + obj + b"\nendobj\n")
+
+              xref = len(data)
+              data.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode())
+
+              for offset in offsets[1:]:
+                  data.extend(f"{offset:010d} 00000 n \n".encode())
+
+              data.extend(f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+
+              return data
+
+          bracket.write_bytes(sample_pdf("U12 SAMPLE BRACKET"))
+          result.write_bytes(sample_pdf("U12 SAMPLE RESULT"))
+
+          card = f'''<article class="document-card">
+          <h3>{title}</h3>
+          <p>{event_date}</p>
+          <p>会場：{venue}</p>
+          <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">
+          <a class="doc-link" href="../assets/docs/{bracket.name}" rel="noopener" target="_blank">対戦表 PDF ↗</a>
+          <a class="doc-link" href="../assets/docs/{result.name}" rel="noopener" target="_blank">大会結果 PDF ↗</a>
+          </div>
+          </article>'''
+
+          updated_page = source.replace(
+              marker, marker + "\n" + card + "\n", 1
+          )
+
+          entry = {
+              "date": today,
+              "title": "【操作練習】U12大会情報とPDFの更新機能を確認しています。",
+              "url": "competition/mini.html"
+          }
+
+          line = json.dumps(
+              entry,
+              ensure_ascii=False,
+              separators=(",", ":")
+          )
+
+          if line in news_source:
+              raise ValueError("同じ最新情報が既に登録されています")
+
+          updated_news = news_source.replace(
+              news_marker,
+              news_marker + "\n " + line + ",",
+              1
+          )
+
+          page.write_text(updated_page, encoding="utf-8")
+          news.write_text(updated_news, encoding="utf-8")
+
+          PY
+
+          node --check assets/js/news-v22.js
+          git diff --check
+
+      - name: 確認用ブランチを作成
+        run: |
+          BRANCH="u12-test-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          git config user.name "OBA Update Bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git switch -c "$BRANCH"
+
+          git add competition/mini.html
+          git add assets/js/news-v22.js
+          git add assets/docs/u12-practice-bracket.pdf
+          git add assets/docs/u12-practice-result.pdf
+
+          git commit -m "U12大会情報更新案（操作練習）"
+          git push origin "$BRANCH"
+
+          echo "## U12大会情報の更新案を作成しました" >> "$GITHUB_STEP_SUMMARY"
+          echo "[更新内容を確認する]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1)" >> "$GITHUB_STEP_SUMMARY"
