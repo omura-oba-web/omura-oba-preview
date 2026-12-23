@@ -1,0 +1,149 @@
+
+name: U12承認済PDF連動試験
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    if: github.repository == 'omura-oba-web/omura-oba-preview' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 現在のホームページを取得
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: 承認済PDFを取得
+        run: |
+          git fetch --no-tags origin refs/heads/u12-upload-test-source
+
+          BASE=$(git merge-base HEAD FETCH_HEAD)
+          CHANGES=$(git diff --name-status "$BASE" FETCH_HEAD)
+          EXPECTED=$(printf 'A\tassets/docs/u12-upload-test.pdf')
+
+          if [ "$CHANGES" != "$EXPECTED" ]; then
+            echo "想定外の変更があるため停止します"
+            exit 1
+          fi
+
+          git show FETCH_HEAD:assets/docs/u12-upload-test.pdf > "$RUNNER_TEMP/u12-approved.pdf"
+
+      - name: 大会情報と最新情報の更新案を作成
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          import os
+          import json
+          import hashlib
+
+          title = "【操作練習】U12操作練習大会（架空）"
+          event_date = "2027年1月10日（日）"
+          venue = "練習用会場（架空）"
+          today = datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d")
+
+          page = Path("competition/mini.html")
+          news = Path("assets/js/news-v22.js")
+          pdf = Path("assets/docs/u12-upload-test.pdf")
+
+          source_pdf = Path(os.environ["RUNNER_TEMP"]) / "u12-approved.pdf"
+          data = source_pdf.read_bytes()
+
+          if not data.startswith(b"%PDF-"):
+              raise SystemExit("PDF形式エラー")
+
+          if len(data) > 25 * 1024 * 1024:
+              raise SystemExit("PDF容量超過")
+
+          if b"%%EOF" not in data[-2048:]:
+              raise SystemExit("PDF終端確認エラー")
+
+          if pdf.exists():
+              raise SystemExit("同名PDFが存在します")
+
+          page_text = page.read_text(encoding="utf-8")
+          news_text = news.read_text(encoding="utf-8")
+
+          if title in page_text or "u12-upload-test.pdf" in page_text:
+              raise SystemExit("大会情報が登録済みです")
+
+          marker = '<section class="category-section" id="tournaments"><h2>大会一覧</h2><div class="document-grid" style="grid-template-columns:1fr">'
+
+          if page_text.count(marker) != 1:
+              raise SystemExit("大会情報の挿入位置を確認できません")
+
+          card = (
+              '<article class="document-card">\n'
+              f'<h3>{title}</h3>\n'
+              f'<p>{event_date}</p>\n'
+              f'<p>会場：{venue}</p>\n'
+              '<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">\n'
+              '<a class="doc-link" href="../assets/docs/u12-upload-test.pdf" rel="noopener" target="_blank">大会結果 PDF ↗</a>\n'
+              '</div>\n'
+              '</article>'
+          )
+
+          news_title = "【操作練習】U12操作練習大会の大会結果掲載機能を確認しています。"
+
+          if news_title in news_text:
+              raise SystemExit("最新情報が登録済みです")
+
+          news_marker = "const entries = ["
+
+          if news_text.count(news_marker) != 1:
+              raise SystemExit("最新情報の挿入位置を確認できません")
+
+          entry = {
+              "date": today,
+              "title": news_title,
+              "url": "competition/mini.html"
+          }
+
+          line = json.dumps(entry, ensure_ascii=False)
+
+          updated_page = page_text.replace(
+              marker, marker + "\n" + card + "\n", 1
+          )
+
+          updated_news = news_text.replace(
+              news_marker, news_marker + "\n  " + line + ",", 1
+          )
+
+          pdf.write_bytes(data)
+          page.write_text(updated_page, encoding="utf-8")
+          news.write_text(updated_news, encoding="utf-8")
+
+          print("承認済PDF登録完了")
+          print("SHA256:", hashlib.sha256(data).hexdigest())
+
+          PY
+
+          node --check assets/js/news-v22.js
+          git diff --check
+
+      - name: 確認用ブランチを作成
+        run: |
+          BRANCH="u12-upload-publish-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          git config user.name "OBA Update Bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git switch -c "$BRANCH"
+
+          git add competition/mini.html
+          git add assets/js/news-v22.js
+          git add assets/docs/u12-upload-test.pdf
+
+          git diff --cached --check
+
+          git commit -m "U12承認済PDF連動更新案（操作練習）"
+          git push origin "$BRANCH"
+
+          echo "## U12承認済PDFの更新案を作成しました" >> "$GITHUB_STEP_SUMMARY"
+          echo "[更新内容を確認する](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/main...${BRANCH}?expand=1)" >> "$GITHUB_STEP_SUMMARY"
