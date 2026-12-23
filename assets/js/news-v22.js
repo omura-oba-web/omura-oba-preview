@@ -1,6 +1,5 @@
 (function(){
 const entries = [
- {"date":"2026-12-23","title":"【操作練習】ホームページ最新情報の更新機能を確認しています。","url":"news.html"},
  {date:"2026-12-14",title:"【中学校／U15】新人大会の大会結果を掲載しました。",url:"competition/junior.html"},
  {date:"2026-12-04",title:"【中学校】新人大会の対戦表を掲載しました。",url:"competition/junior.html"}
 ];
