@@ -1,0 +1,270 @@
+name: 大会情報共通更新試験（4カテゴリー）
+
+on:
+  workflow_dispatch:
+    inputs:
+      category:
+        description: "カテゴリー"
+        type: choice
+        required: true
+        options:
+          - U12
+          - 中学校／U15
+          - 高校／U18
+          - 一般
+      operation:
+        description: "更新区分"
+        type: choice
+        required: true
+        options:
+          - 新規大会
+          - 資料追加
+          - PDF差し替え
+      title:
+        description: "大会名（試験用の架空名）"
+        type: string
+        required: true
+        default: "共通更新試験大会（架空）"
+      event_date:
+        description: "開催日（新規大会の場合に必須）"
+        type: string
+        default: "2027年1月10日（日）"
+      venue:
+        description: "会場（新規大会の場合）"
+        type: string
+        default: "練習用会場（架空）"
+      document_type:
+        description: "掲載するPDFの種類"
+        type: choice
+        required: true
+        options:
+          - 対戦表
+          - 大会結果
+      source_branch:
+        description: "承認済PDFの登録元ブランチ"
+        type: string
+        required: true
+        default: "u12-upload-test-source"
+      source_pdf:
+        description: "登録済PDFファイル名（英数字・ハイフン・下線）"
+        type: string
+        required: true
+        default: "u12-upload-test.pdf"
+      approved:
+        description: "架空の公開可能なPDFを確認・承認済み"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: github.repository == 'omura-oba-web/omura-oba-preview' && github.ref == 'refs/heads/main' && inputs.approved == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 現在のホームページを取得
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: 承認済PDFを取得
+        env:
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+          SOURCE_PDF: ${{ inputs.source_pdf }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess
+          from pathlib import Path
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          branch = os.environ["SOURCE_BRANCH"]
+          filename = os.environ["SOURCE_PDF"]
+          if not (branch == "u12-upload-test-source" or
+                  re.fullmatch(r"oba-pdf-[a-z0-9][a-z0-9-]{0,79}", branch)):
+              raise SystemExit("登録元ブランチ名が不正です")
+          if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}\.pdf", filename):
+              raise SystemExit("PDFファイル名が不正です")
+
+          path = "assets/docs/" + filename
+          git("fetch", "--no-tags", "origin", "refs/heads/" + branch)
+          base = git("merge-base", "HEAD", "FETCH_HEAD").decode().strip()
+          expected = ("A\t" + path + "\n").encode()
+          if git("diff", "--no-renames", "--name-status", base, "FETCH_HEAD") != expected:
+              raise SystemExit("登録元には新規PDF1件だけが必要です")
+
+          data = git("show", "FETCH_HEAD:" + path)
+          if not (data.startswith(b"%PDF-") and b"%%EOF" in data[-2048:]):
+              raise SystemExit("PDF形式の確認に失敗しました")
+          if len(data) > 25 * 1024 * 1024:
+              raise SystemExit("PDFは25MB以内にしてください")
+          Path(os.environ["RUNNER_TEMP"], "oba-approved.pdf").write_bytes(data)
+          print("登録元コミット:", git("rev-parse", "FETCH_HEAD").decode().strip())
+          PY
+
+      - name: 大会情報と最新情報の更新案を作成
+        env:
+          CATEGORY: ${{ inputs.category }}
+          OPERATION: ${{ inputs.operation }}
+          EVENT_TITLE: ${{ inputs.title }}
+          EVENT_DATE: ${{ inputs.event_date }}
+          VENUE: ${{ inputs.venue }}
+          DOCUMENT_TYPE: ${{ inputs.document_type }}
+        run: |
+          python3 - <<'PY'
+          import os, re, json, hashlib
+          from html import escape, unescape
+          from pathlib import Path
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          categories = {
+              "U12": ("mini", "u12"),
+              "中学校／U15": ("junior", "u15"),
+              "高校／U18": ("highschool", "u18"),
+              "一般": ("general", "general"),
+          }
+          category = os.environ["CATEGORY"]
+          operation = os.environ["OPERATION"]
+          document_type = os.environ["DOCUMENT_TYPE"]
+          if category not in categories:
+              raise SystemExit("カテゴリーが不正です")
+          if operation not in ("新規大会", "資料追加", "PDF差し替え"):
+              raise SystemExit("更新区分が不正です")
+          if document_type not in ("対戦表", "大会結果"):
+              raise SystemExit("PDF種類が不正です")
+
+          def field(key, limit, required=False):
+              value = os.environ.get(key, "").strip()
+              if len(value) > limit or any(ord(c) < 32 or ord(c) == 127 for c in value):
+                  raise SystemExit(key + "の入力形式が不正です")
+              if required and not value:
+                  raise SystemExit(key + "は必須です")
+              return value
+
+          raw_title = field("EVENT_TITLE", 150, True)
+          title = "【操作練習】" + raw_title.removeprefix("【操作練習】")
+          event_date = field("EVENT_DATE", 100, operation == "新規大会")
+          venue = field("VENUE", 150)
+          stem, slug = categories[category]
+          kind = "bracket" if document_type == "対戦表" else "result"
+          run = os.environ["GITHUB_RUN_ID"]
+          attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+          if not (run.isdigit() and attempt.isdigit()):
+              raise SystemExit("実行番号が不正です")
+          filename = f"oba-test-{slug}-{run}-{attempt}-{kind}.pdf"
+
+          page = Path("competition", stem + ".html")
+          news = Path("assets/js/news-v22.js")
+          pdf = Path("assets/docs", filename)
+          if pdf.exists():
+              raise SystemExit("同名PDFが存在します")
+          data = Path(os.environ["RUNNER_TEMP"], "oba-approved.pdf").read_bytes()
+          source = page.read_text(encoding="utf-8")
+          news_text = news.read_text(encoding="utf-8")
+          marker = '<section class="category-section" id="tournaments"><h2>大会一覧</h2><div class="document-grid" style="grid-template-columns:1fr">'
+          if source.count(marker) != 1:
+              raise SystemExit("大会一覧の構成が変わっています")
+          start = source.index(marker) + len(marker)
+          end = source.index("</section>", start)
+          section = source[start:end]
+
+          cards = list(re.finditer(r'<article\b[^>]*>.*?</article>', section, re.S))
+          matches = []
+          for match in cards:
+              heading = re.search(r'<h3>(.*?)</h3>', match.group(), re.S)
+              if heading and unescape(heading.group(1)) == title:
+                  matches.append(match)
+
+          link = (
+              f'<a class="doc-link" data-oba-kind="{kind}" '
+              f'href="../assets/docs/{filename}" rel="noopener" target="_blank">'
+              f'{document_type} PDF ↗</a>'
+          )
+          if operation == "新規大会":
+              if matches:
+                  raise SystemExit("同名大会が存在します。資料追加を選択してください")
+              card = (
+                  '<article class="document-card" data-oba-test="true">\n'
+                  f'<h3>{escape(title)}</h3>\n'
+                  f'<p>{escape(event_date)}</p>\n'
+                  + (f'<p>会場：{escape(venue)}</p>\n' if venue else "")
+                  + '<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">\n'
+                  + link + '\n</div>\n</article>'
+              )
+              empty = '<p class="muted">現在、掲載資料はありません。</p>'
+              if empty in section:
+                  if cards or section.count(empty) != 1:
+                      raise SystemExit("空欄表示が想定外です")
+                  section = section.replace(empty, "", 1)
+              section = "\n" + card + "\n" + section
+          else:
+              if len(matches) != 1:
+                  raise SystemExit("操作練習大会が一意に見つかりません")
+              match = matches[0]
+              card = match.group()
+              if not card.startswith('<article class="document-card" data-oba-test="true">'):
+                  raise SystemExit("共通更新試験で作成した大会のみ変更可能です")
+              tagged = list(re.finditer(
+                  rf'<a class="doc-link" data-oba-kind="{kind}" href="[^"]+" rel="noopener" target="_blank">[^<]*</a>',
+                  card
+              ))
+              if operation == "資料追加":
+                  if tagged:
+                      raise SystemExit("同種類のPDFがあります。差し替えを選択してください")
+                  end_links = "\n</div>\n</article>"
+                  if card.count(end_links) != 1:
+                      raise SystemExit("PDFリンクの挿入位置が不明です")
+                  card = card.replace(end_links, "\n" + link + end_links, 1)
+              else:
+                  if len(tagged) != 1:
+                      raise SystemExit("差し替え対象PDFが一意に見つかりません")
+                  old = tagged[0]
+                  card = card[:old.start()] + link + card[old.end():]
+              section = section[:match.start()] + card + section[match.end():]
+
+          updated_page = source[:start] + section + source[end:]
+          today = datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d")
+          verb = {"新規大会": "掲載", "資料追加": "追加", "PDF差し替え": "更新"}[operation]
+          news_title = f"【操作練習】【{category}】{title.removeprefix('【操作練習】')}の{document_type}を{verb}しました。"
+          entry = {"date": today, "title": news_title, "url": page.as_posix()}
+          news_marker = "const entries = ["
+          if news_text.count(news_marker) != 1:
+              raise SystemExit("最新情報の構成が変わっています")
+          line = json.dumps(entry, ensure_ascii=False)
+          # 同日・同内容の最新情報は重複させない
+          if line in news_text:
+              updated_news = news_text
+          else:
+              updated_news = news_text.replace(news_marker, news_marker + "\n  " + line + ",", 1)
+
+          pdf.write_bytes(data)
+          page.write_text(updated_page, encoding="utf-8")
+          news.write_text(updated_news, encoding="utf-8")
+          print("PDF SHA256:", hashlib.sha256(data).hexdigest())
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
+              f.write(f"OBA_PAGE={page.as_posix()}\nOBA_PDF={pdf.as_posix()}\n")
+          PY
+
+          node --check assets/js/news-v22.js
+          git diff --check
+
+      - name: 確認用ブランチを作成
+        run: |
+          BRANCH="oba-competition-test-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git config user.name "OBA Update Bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git add -- "$OBA_PAGE" "$OBA_PDF" assets/js/news-v22.js
+          git diff --cached --check
+          git commit -m "大会情報共通更新案（操作練習）"
+          git push origin "$BRANCH"
+          echo "## 大会情報共通更新案を作成しました" >> "$GITHUB_STEP_SUMMARY"
+          echo "対象ページ: $OBA_PAGE" >> "$GITHUB_STEP_SUMMARY"
+          echo "追加PDF: $OBA_PDF" >> "$GITHUB_STEP_SUMMARY"
+          echo "[更新内容を確認する](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/main...${BRANCH}?expand=1)" >> "$GITHUB_STEP_SUMMARY"
