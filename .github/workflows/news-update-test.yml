@@ -1,0 +1,116 @@
+name: 最新情報更新試験
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_date:
+        description: '掲載日（例：2026-12-23）'
+        required: true
+        type: string
+      news_title:
+        description: 'お知らせの文章'
+        required: true
+        type: string
+      target:
+        description: 'リンク先'
+        required: true
+        type: choice
+        options:
+          - '過去のお知らせ一覧'
+          - '中学校／U15大会情報'
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    if: github.repository == 'omura-oba-web/omura-oba-preview' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 現在のホームページを取得
+        uses: actions/checkout@v4
+
+      - name: 最新情報の更新案を作成
+        env:
+          NEWS_DATE: ${{ inputs.publish_date }}
+          NEWS_TITLE: ${{ inputs.news_title }}
+          NEWS_TARGET: ${{ inputs.target }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import json
+          import datetime
+          from pathlib import Path
+
+          date = os.environ["NEWS_DATE"].strip()
+          title = os.environ["NEWS_TITLE"].strip()
+          target = os.environ["NEWS_TARGET"]
+
+          if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+              raise ValueError("掲載日の形式が正しくありません")
+
+          datetime.date.fromisoformat(date)
+
+          if not title or len(title) > 120 or "\n" in title or "\r" in title:
+              raise ValueError("お知らせの文章を確認してください")
+
+          links = {
+              "過去のお知らせ一覧": "news.html",
+              "中学校／U15大会情報": "competition/junior.html"
+          }
+
+          url = links[target]
+
+          if not Path(url).is_file():
+              raise ValueError("リンク先が見つかりません")
+
+          entry = {
+              "date": date,
+              "title": "【操作練習】" + title,
+              "url": url
+          }
+
+          path = Path("assets/js/news-v22.js")
+          source = path.read_text(encoding="utf-8")
+          marker = "const entries = ["
+
+          if source.count(marker) != 1:
+              raise ValueError("既存ファイルの構成を確認してください")
+
+          line = json.dumps(
+              entry,
+              ensure_ascii=False,
+              separators=(",", ":")
+          )
+
+          if line in source:
+              raise ValueError("同じ情報が既に登録されています")
+
+          updated = source.replace(
+              marker,
+              marker + "\n " + line + ",",
+              1
+          )
+
+          path.write_text(updated, encoding="utf-8")
+          PY
+
+          node --check assets/js/news-v22.js
+          git diff --check
+
+      - name: 確認用のブランチを作成
+        run: |
+          BRANCH="news-test-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          git config user.name "OBA Update Bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git switch -c "$BRANCH"
+          git add assets/js/news-v22.js
+          git commit -m "最新情報更新案（操作練習）"
+          git push origin "$BRANCH"
+
+          echo "## 最新情報の更新案を作成しました" >> "$GITHUB_STEP_SUMMARY"
+          echo "[更新内容を確認する]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1)" >> "$GITHUB_STEP_SUMMARY"
