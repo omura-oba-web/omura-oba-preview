@@ -1,5 +1,6 @@
 (function(){
 const entries = [
+  {"date": "2026-12-24", "title": "【操作練習】【一般】共通更新試験大会（架空）の大会結果を更新しました。", "url": "competition/general.html"},
   {"date": "2026-12-24", "title": "【操作練習】【一般】共通更新試験大会（架空）の対戦表を追加しました。", "url": "competition/general.html"},
   {"date": "2026-12-24", "title": "【操作練習】【一般】共通更新試験大会（架空）の大会結果を掲載しました。", "url": "competition/general.html"},
  {date:"2026-12-14",title:"【中学校／U15】新人大会の大会結果を掲載しました。",url:"competition/junior.html"},
