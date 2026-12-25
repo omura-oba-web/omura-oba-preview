@@ -46,7 +46,7 @@ on:
         required: true
         default: "u12-upload-test-source"
       source_pdf:
-        description: "登録済PDFファイル名（英数字・ハイフン・下線）"
+        description: "登録済PDFファイル名（日本語・英数字対応、拡張子.pdfを含む）"
         type: string
         required: true
         default: "u12-upload-test.pdf"
@@ -88,14 +88,19 @@ jobs:
           if not (branch == "u12-upload-test-source" or
                   re.fullmatch(r"oba-pdf-[a-z0-9][a-z0-9-]{0,79}", branch)):
               raise SystemExit("登録元ブランチ名が不正です")
-          if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}\.pdf", filename):
+          # 日本語ファイル名を許可する。パス区切り、制御文字等は許可しない。
+          name_chars = r"A-Za-z0-9\u3041-\u3096\u30A1-\u30FA\u3400-\u4DBF\u4E00-\u9FFF々〆〇０-９Ａ-Ｚａ-ｚ"
+          if not (re.fullmatch(rf"[{name_chars}][{name_chars}\u3099-\u309Aー・_()（）【】 　-]{{0,99}}\.pdf", filename)
+                  and len(filename.encode("utf-8")) <= 255
+                  and not filename[:-4].endswith((" ", "　"))):
               raise SystemExit("PDFファイル名が不正です")
 
           path = "assets/docs/" + filename
           git("fetch", "--no-tags", "origin", "refs/heads/" + branch)
           base = git("merge-base", "HEAD", "FETCH_HEAD").decode().strip()
-          expected = ("A\t" + path + "\n").encode()
-          if git("diff", "--no-renames", "--name-status", base, "FETCH_HEAD") != expected:
+          # -z で日本語パスの引用・エスケープを避け、追加1件をバイト単位で照合する。
+          expected = b"A\0" + path.encode("utf-8") + b"\0"
+          if git("diff", "--no-renames", "--name-status", "-z", base, "FETCH_HEAD") != expected:
               raise SystemExit("登録元には新規PDF1件だけが必要です")
 
           data = git("show", "FETCH_HEAD:" + path)
